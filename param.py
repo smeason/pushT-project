@@ -11,7 +11,7 @@ class params():
     lr_actor: float = 0.0001
     lr_critic: float = 0.0003
     max_ppo_steps: int = 300
-    max_episode_len: int = 400
+    max_episode_len: int = 300
     clip: float = 0.2
     discount_gamma: float = 0.99
     gae_lambda: float = 0.95

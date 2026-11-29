@@ -7,6 +7,8 @@ import cv2
 from pathlib import Path
 import torch
 import torch.nn as nn
+import torch.optim as optim
+import torch.nn.functional as F
 from torch.distributions import Normal
 import time
 import gymnasium as gym
@@ -220,3 +222,102 @@ class ActorCriticCNN(nn.Module):
         entropy = dist.entropy().sum(dim=-1)
         value = self.critic_net(features).squeeze(-1)
         return log_prob, value, entropy
+
+
+class PPO_LSTM(nn.Module):
+
+    def __init__(self, state_dim: int, action_dim: int, history_len: int=8, num_bins: int=11):
+        super().__init__()
+        self.data = []
+        self.K_epoch = 5
+
+        self.fc1 = nn.Linear(state_dim, 64)
+        self.lstm = nn.LSTM(64,32)
+        # Value function/critic / v
+        self.fc_critic = nn.Linear(32,1)
+        # policy/actor / pi
+        self.fc_actor = nn.Linear(32, action_dim*num_bins)
+
+        self.optimizer = optim.Adam(self.parameters(), lr=LR)
+
+    def actor(self, x, hidden):
+        x = F.relu(self.fc1(x))
+        x = x.view(-1, 1, 64)
+        x, lstm_hidden = self.lstm(x, hidden)
+        x = self.fc_actor(x)
+        prob = F.softmax(x, dim=2)
+        return prob, lstm_hidden
+
+    def critic(self, x, hidden):
+        x = F.relu(self.fc1(x))
+        x = x.view(-1, 1, 64)
+        x, lstm_hidden = self.lstm(x, hidden)
+        v = self.fc_critic(x)
+        return v
+
+    def put_data(self, transition):
+        self.data.append(transition)
+
+    def make_batch(self):
+        s_lst, a_lst, r_lst, s_prime_lst, prob_a_lst, h_in_lst, h_out_lst, done_lst = [], [], [], [], [], [], [], []
+
+        for transition in self.data:
+            s, a, r, s_prime, prob_a, h_in, h_out, done = transition
+
+            s_lst.append(s)
+            a_lst.append([a])
+            r_lst.append([r])
+            s_prime_lst.append(s_prime)
+            prob_a_lst.append([prob_a])
+            h_in_lst.append(h_in)
+            h_out_lst.append(h_out)
+            done_mask = 0 if done else 1
+            done_lst.append([done_mask])
+
+        s,a,r,s_prime,done_mask,prob_a = torch.tensor(s_lst, dtype=torch.float), torch.tensor(a_lst), \
+                                         torch.tensor(r_lst), torch.tensor(s_prime_lst, dtype=torch.float), \
+                                         torch.tensor(done_lst, dtype=torch.float), torch.tensor(prob_a_lst)
+        self.data = []
+
+        return s, a, r, s_prime, done_mask, prob_a, h_in_lst[0], h_out_lst[0]
+
+    def train_net(self):
+        # update policy with gradient ascent
+
+        s,a,r,s_prime,done_mask,prob_a, (h1_in, h2_in), (h1_out, h2_out) = self.make_batch()
+
+        first_hidden = (h1_in.detach(), h2_in.detach())
+        second_hidden = (h1_out.detach(), h2_out.detach())
+
+        for i in range(self.K_epoch):
+            # update policy with clip objective
+            v_prime = self.critic(s_prime, second_hidden).squeeze(1)
+            td_target = r + gamma * v_prime, * done_mask
+            v_s = self.critic(s, first_hidden).squeeze(1)
+            delta = td_target - v_s
+            
+            delta = delta.detach().numpy()
+
+            # calculate advantage
+            advantage_lst = []
+            advantage = 0.0
+            for item in delta[::-1]:
+                advantage = gamma * lmbda * advantage + item[0]
+                advantage_lst.append(advantage)
+            advantage_lst.reverse()
+            advantage = torch.tensor(advantage_lst, dtype=torch.float)
+
+            actor, _ = self.actor(s, first_hidden)
+            pi_a = actor.squeeze(1).gather(1, a)
+            ratio = torch.exp(torch.log(pi_a) - torch.log(prob_a)) # a/b = log(exp(a) - exp(b))
+
+            surr1 = ratio * advantage
+            surr2 = torch.clamp(ratio, 1-eps_clip, 1+eps_clip) * advantage
+            loss = -torch.min(surr1, surr2) + F.smooth_l1_loss(v_s, td_target.detach())
+            # doesn't include entropy loss
+
+            self.optimizer.zero_grad()
+            loss.backward()
+            self.optimizer.step()
+
+            

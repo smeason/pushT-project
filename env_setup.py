@@ -355,7 +355,7 @@ class DistanceCurriculumAndRewardWrapper(gym.Wrapper):
             # Keep the agent away from the sampled block to avoid initial overlap.
             agent_x, agent_y = base.agent.position
             for _ in range(100):
-                if np.hypot(new_block_x - agent_x, new_block_y - agent_y) > 100:
+                if np.hypot(new_block_x - agent_x, new_block_y - agent_y) > 90:
                     break
                 agent_x, agent_y = base.np_random.uniform(80, 432, size=2)
             else:
