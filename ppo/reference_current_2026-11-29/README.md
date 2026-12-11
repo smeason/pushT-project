@@ -1,0 +1,1 @@
+Reference snapshot created on 2026-11-29 before reward and observation experiments. This directory contains copies of every Python script present in `pushT/` at snapshot time. `SHA256SUMS.txt` records file hashes.
